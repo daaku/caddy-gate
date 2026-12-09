@@ -190,6 +190,78 @@ auth.example.com {
 }
 ```
 
+### Multiple Domains with Related Origins
+
+The auth cookie only covers the `cookie_domain`, so sites on another domain
+need their own named config, with its own sign-in site on that domain to set
+the cookie. Passkeys are bound to the `rp` `id` though, so to keep using the
+same passkeys there, have the second sign-in site use the same `rp` `id` and
+`data_dir`, and list its origin in the `/.well-known/webauthn` document of the
+`rp` `id` domain. This uses WebAuthn
+[Related Origin Requests](https://passkeys.dev/docs/advanced/related-origins/),
+supported by Chrome and Safari, but not yet Firefox.
+
+```Caddyfile
+# shared by both configs, a snippet must be defined before it's used
+(gate-shared) {
+	public_key "HRYfwvuigGujV20ZesmQT0MZn4zoZfGCw5qOlhuDyGY"
+	users {
+		zaphod "Zaphod" admin
+		trillian "Trillian"
+	}
+}
+
+{
+	gate {
+		import gate-shared
+		cookie_domain example.com
+		sign_in_url https://auth.example.com
+	}
+	gate example.org {
+		import gate-shared
+		cookie_domain example.org
+		sign_in_url https://auth.example.org
+	}
+}
+
+# the rp id domain lists the other origins allowed to use its passkeys
+example.com {
+	route /.well-known/webauthn {
+		header Content-Type application/json
+		respond `{"origins":["https://auth.example.org"]}`
+	}
+}
+
+auth.example.com {
+	gate serve {
+		private_key {$CADDY_GATE_PRIVATE_KEY}
+		data_dir /etc/caddy/gate/example.com
+	}
+}
+
+# the rp id and data_dir are the same as auth.example.com
+auth.example.org {
+	gate serve example.org {
+		private_key {$CADDY_GATE_PRIVATE_KEY}
+		data_dir /etc/caddy/gate/example.com
+		rp {
+			id example.com
+		}
+	}
+}
+
+logs.example.org {
+	gate guard example.org
+}
+```
+
+Both sign-in sites can register and use passkeys, and see the ones added by the
+other, since sign-in sites with the same `data_dir` in one Caddy share their
+passkeys. Serve both from the same Caddy, since separate processes sharing a
+`data_dir` would not see each other's passkeys, and could lose them. Using the same key pair means a session from one domain is also valid
+on the other, which is fine when, as here, both have the same users. Use a
+separate key pair otherwise.
+
 ### Generate Keys
 
 Both keys are the raw 32 bytes, base64 URL encoded without padding:

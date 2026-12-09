@@ -189,6 +189,37 @@ func VerifySession(key ed25519.PublicKey, raw string) (string, error) {
 	return userID, nil
 }
 
+// keyStores holds the keyStore for each keys.json path. Every App with the same
+// data_dir in this process shares one, as with related origins, so each sees
+// the keys the others register, and writes never drop them.
+var keyStores struct {
+	lock   sync.Mutex
+	byPath map[string]*keyStore
+}
+
+// sharedKeyStore returns the keyStore for the path, which is created on first
+// use. It is (re)loaded from the file, so a Caddy reload picks up edits to it.
+func sharedKeyStore(path string) (*keyStore, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, serr.Wrap(err)
+	}
+	keyStores.lock.Lock()
+	defer keyStores.lock.Unlock()
+	s := keyStores.byPath[abs]
+	if s == nil {
+		s = &keyStore{path: abs}
+	}
+	if err := s.Reload(); err != nil {
+		return nil, err
+	}
+	if keyStores.byPath == nil {
+		keyStores.byPath = map[string]*keyStore{}
+	}
+	keyStores.byPath[abs] = s
+	return s, nil
+}
+
 type keyStore struct {
 	path string
 	lock sync.RWMutex
@@ -423,7 +454,7 @@ type App struct {
 	signInCookieSecret   []byte
 
 	wa         *webauthn.WebAuthn
-	keys       keyStore
+	keys       *keyStore
 	invites    inviteStore
 	challenges challengeStore
 	handler    http.HandlerFunc
@@ -542,8 +573,7 @@ func NewApp(c Config, s ServeConfig) (*App, error) {
 	}
 	a.invites.ttl = a.serve.InviteTTL
 
-	a.keys.path = filepath.Join(s.DataDir, "keys.json")
-	if err := a.keys.Reload(); err != nil {
+	if a.keys, err = sharedKeyStore(filepath.Join(s.DataDir, "keys.json")); err != nil {
 		return nil, err
 	}
 

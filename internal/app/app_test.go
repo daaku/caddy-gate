@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -163,6 +164,58 @@ func TestRegisterCredentialConcurrent(t *testing.T) {
 	reloaded.path = a.keys.path
 	ensure.Nil(t, reloaded.Reload())
 	ensure.DeepEqual(t, len(reloaded.All()), n)
+}
+
+// newTestAppWithDataDir returns an App like newTestApp's, using dataDir.
+func newTestAppWithDataDir(t testing.TB, dataDir string) *App {
+	t.Helper()
+	a, err := NewApp(Config{
+		Users: Users{
+			{ID: "zaphod", Tags: []string{tagAdmin}},
+			{ID: "marvin"},
+		},
+	}, ServeConfig{
+		PrivateKey: newTestKey(),
+		DataDir:    dataDir,
+		RP:         RelyingParty{ID: "example.com", Origins: []string{"https://auth.example.org"}},
+	})
+	ensure.Nil(t, err)
+	return a
+}
+
+// Two sign-in servers sharing a data_dir, as for related origins, share the
+// keyStore, so each sees the keys the other registers, and neither loses them
+// when writing its own.
+func TestRegisterCredentialSharedDataDir(t *testing.T) {
+	a := newTestApp(t)
+	b := newTestAppWithDataDir(t, filepath.Dir(a.keys.path)+"/.")
+	ensure.True(t, a.keys == b.keys)
+	user := a.verifier.config.Users[1]
+
+	ensure.Nil(t, a.keys.RegisterCredential(user, &webauthn.Credential{ID: []byte("a")}))
+	ensure.DeepEqual(t, len(b.keys.WaUser(user).credentials), 1)
+	ensure.Nil(t, b.keys.RegisterCredential(user, &webauthn.Credential{ID: []byte("b")}))
+
+	var onDisk keyStore
+	onDisk.path = a.keys.path
+	ensure.Nil(t, onDisk.Reload())
+	ensure.DeepEqual(t, len(onDisk.All()), 2)
+
+	// a key registered by one can't be registered again by the other
+	err := a.keys.RegisterCredential(user, &webauthn.Credential{ID: []byte("b")})
+	ensure.True(t, errors.Is(err, errCredentialExists))
+}
+
+// A new App for the data_dir, as on a Caddy reload, picks up edits to the file,
+// as when revoking, including for the Apps already sharing the keyStore.
+func TestNewAppReloadsKeys(t *testing.T) {
+	a := newTestApp(t)
+	user := a.verifier.config.Users[1]
+	ensure.Nil(t, a.keys.RegisterCredential(user, &webauthn.Credential{ID: []byte("a")}))
+	ensure.Nil(t, os.WriteFile(a.keys.path, []byte(`[]`), 0o600))
+	b := newTestAppWithDataDir(t, filepath.Dir(a.keys.path))
+	ensure.DeepEqual(t, len(b.keys.All()), 0)
+	ensure.DeepEqual(t, len(a.keys.All()), 0)
 }
 
 func TestRegisterCredentialWriteFailure(t *testing.T) {
