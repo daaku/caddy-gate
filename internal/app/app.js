@@ -13,12 +13,19 @@ function jsonForm(url, v) {
 
 const b64url = { alphabet: 'base64url' }
 
+function decodeCredentialIDs(descriptors) {
+  for (const descriptor of descriptors ?? []) {
+    descriptor.id = Uint8Array.fromBase64(descriptor.id, b64url)
+  }
+}
+
 document.querySelectorAll('[data-pk-create]').forEach(el => {
   el.addEventListener('click', async () => {
     const url = el.dataset.pkCreate
     const { publicKey } = await (await fetch(url)).json()
     publicKey.challenge = Uint8Array.fromBase64(publicKey.challenge, b64url)
     publicKey.user.id = Uint8Array.fromBase64(publicKey.user.id, b64url)
+    decodeCredentialIDs(publicKey.excludeCredentials)
     const createResponse = await navigator.credentials.create({ publicKey })
     jsonForm(url, createResponse)
   })
@@ -30,6 +37,7 @@ document.querySelectorAll('[data-pk-get]').forEach(el => {
     const url = el.dataset.pkGet
     const { publicKey } = await (await fetch(url)).json()
     publicKey.challenge = Uint8Array.fromBase64(publicKey.challenge, b64url)
+    decodeCredentialIDs(publicKey.allowCredentials)
     const getResponse = await navigator.credentials.get({ publicKey })
     const form = el.closest('form')
     form.json.value = JSON.stringify(getResponse)
